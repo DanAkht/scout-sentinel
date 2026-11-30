@@ -1,0 +1,18 @@
+[Unit]
+Description=Scout Sentinel - Crypto Market Intelligence Radar
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/scout-sentinel
+EnvironmentFile=/opt/scout-sentinel/.env
+ExecStart=/usr/bin/node /opt/scout-sentinel/sentinel-runner.js
+Restart=always
+RestartSec=10
+LimitNOFILE=65535
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,19 @@
+{
+  "name": "scout-sentinel",
+  "version": "2.1.0",
+  "description": "Scout Sentinel - Read-Only Quantitative Crypto Intelligence Radar (BingX & Binance)",
+  "type": "module",
+  "main": "sentinel-runner.js",
+  "scripts": {
+    "build": "tsc",
+    "start": "node sentinel-runner.js",
+    "test": "tsc && node --test runner-integration.test.js accumulation-radar.test.js"
+  },
+  "keywords": ["crypto", "bingx", "binance", "liquidity", "accumulation", "sentinel"],
+  "author": "Danil Akhtarov",
+  "license": "ISC",
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0"
+  }
+}
