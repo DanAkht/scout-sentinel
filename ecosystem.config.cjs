@@ -2,7 +2,8 @@ module.exports = {
   apps: [
     {
       name: "scout-sentinel",
-      script: "./sentinel-runner.js",
+      script: "./dist/cli.js",
+      args: "loop",
       cwd: __dirname,
       instances: 1,
       autorestart: true,

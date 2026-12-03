@@ -1,165 +1,59 @@
-# 🛰️ SCOUT SENTINEL — Автономный радар аналитика для VPS
+# Scout Sentinel v3 — аналитик: два списка, ручной скан, журнал 24/72ч
 
-> **100% Read-Only сервис рыночной разведки криптовалютных деривативов (BingX & Binance).**  
-> Мониторит базы накопления (Accumulation Breakout), отслеживает всплески объема (RVOL), динамику открытого интереса ($\Delta OI$) и перекосы фандинга. Фильтрует ложные пробои по 4 жестким VETO-триггерам и рассчитывает двухуровневые зоны подбора (Shallow/Deep) с доставкой алертов в Telegram.
+Реализация ТЗ 1.2. Только чтение публичных рыночных данных BingX и Binance Futures.
+Торговых ключей, эндпоинтов ордеров и связи с ботом (Liquidity Scout Desk) нет.
 
----
+- **Список A · Ракеты до разгона** — вне топ-30 BingX: база 5–20 дн ≤22%, пробуждение объёма, ΔOI 4ч > 0, funding в норме. Карточка ждёт закрытия 1H выше хая базы.
+- **Список B · Ликвидные свинг-сетапы** — топ-30 BingX (≥$50M, спред ≤0.05%): снятие 1D/4H-свинга или EQH/EQL с возвратом, тренд 1D/4H, ATR 4H ≥ медианы, BTC-veto.
+- Все пороги — в `.env` (см. `.env.example`). Это стартовые гипотезы, проверяются журналом.
 
-## 📁 Структура чистого репозитория
+## Структура
 
 ```text
-scout-sentinel/
-├── sentinel-runner.ts          # Главный оркестратор: цикл сканирования, фандинг, ΔOI, Telegram, CB
-├── accumulation-radar.ts       # Режим B: детекция баз 5–20d, RVOL, 4 VETO фильтра, зоны Shallow/Deep
-├── accumulation-radar.test.ts  # 10 unit-тестов детекции базы, теней, объемов и фильтров
-├── sentinel-levels.ts          # Режим A: Wilder ATR, 4H фракталы, Equal Highs/Lows, цели TP1/TP2
-├── oi-tracker.ts               # In-memory учет открытого интереса (48h хранение, скользящая ΔOI)
-├── binance-adapter.ts          # Свечи Binance Futures (чистые бары 1D/1H без лимитов BingX)
-├── runner-integration.test.ts  # 9 интеграционных тестов полного цикла с mock-сетью
-├── package.json                # Зависимости (@types/node, typescript) и скрипты
-├── tsconfig.json               # Строгая типизация TypeScript (ES2022, NodeNext)
-├── .env.example                # Шаблон переменных окружения
-├── ecosystem.config.cjs        # Конфигурация для запуска под PM2
-├── scout-sentinel.service      # Юнит-файл для systemd
-└── README.md                   # Данная инструкция
+cli.ts              точка входа: scan | check | loop
+sentinel-runner.ts  команды scan/check, цикл loop для VPS, Telegram
+config.ts           все пороги из env (значения по умолчанию = ТЗ 1.2)
+universe.ts         граница A/B: топ-N по правилам скринера бота, объём, спред
+rockets.ts          список A: база, объём, ΔOI, funding, veto, уровни, measured move
+swing.ts            список B: уровни, снятие ликвидности, тренд, ATR, BTC-veto, цели
+market-data.ts      публичные данные BingX/Binance, история OI, троттлинг
+journal.ts          JSON-журнал, дедупликация 4ч, оценка 24/72ч по 5m, итоги
+card.ts             формат карточки (консоль / Telegram HTML), R:R
+indicators.ts       закрытые свечи, ATR (Wilder 14), SMA, тренд, тени
+accumulation-radar.ts, sentinel-levels.ts, binance-adapter.ts, oi-tracker.ts — прежние модули (переиспользуются)
+*.test.ts           тесты (node:test), test-fixtures.ts — синтетические свечи
 ```
 
----
+## Запуск
 
-## 🛠️ 1. Подготовка VPS (Ubuntu / Debian)
-
-### Шаг 1.1. Обновление пакетов и установка утилит
 ```bash
-sudo apt update && sudo apt upgrade -y
-sudo apt install -y curl git build-essential
+npm ci
+cp .env.example .env        # заполнить TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID (нужно только для --telegram и loop)
+npm test                    # сборка + все тесты
+npm run scan                # один проход: карточки в консоль и в data/journal.json
+npm run scan:telegram       # то же + новые карточки в Telegram
+npm run check               # оценка карточек через 24ч и 72ч, итог по спискам
 ```
 
-### Шаг 1.2. Установка Node.js v22 LTS
+## VPS (позже)
+
 ```bash
-curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
-sudo apt install -y nodejs
-node -v # Должно показать v22.x.x
-npm -v
-```
+git clone git@github.com:DanAkht/scout-sentinel.git /opt/scout-sentinel
+cd /opt/scout-sentinel && npm ci && npm run build && cp .env.example .env && nano .env
 
-### Шаг 1.3. Установка PM2 глобально
-```bash
-sudo npm install -g pm2
-```
+# PM2
+pm2 start ecosystem.config.cjs && pm2 save && pm2 logs scout-sentinel
 
----
-
-## 📦 2. Установка и сборка проекта
-
-### Шаг 2.1. Создание рабочей директории
-```bash
-sudo mkdir -p /opt/scout-sentinel
-sudo chown -R $USER:$USER /opt/scout-sentinel
-cd /opt/scout-sentinel
-```
-
-*(Скопируйте файлы репозитория в `/opt/scout-sentinel` или склонируйте git-репозиторий).*
-
-### Шаг 2.2. Установка зависимостей и компиляция
-```bash
-npm install
-npm test        # Прогон всех 19 unit- и интеграционных тестов
-npm run build   # Компиляция TypeScript в JavaScript (*.js)
-```
-
----
-
-## ⚙️ 3. Конфигурация окружения (`.env`)
-
-Создайте рабочий файл `.env` на основе шаблона:
-```bash
-cp .env.example .env
-nano .env
-```
-
-Отредактируйте параметры:
-```ini
-NODE_ENV=production
-TZ=UTC
-
-# --- Telegram Bot ---
-TELEGRAM_ENABLED=true
-TELEGRAM_BOT_TOKEN="ВАШ_TELEGRAM_BOT_TOKEN"    # Получен в @BotFather
-TELEGRAM_CHAT_ID="ВАШ_TELEGRAM_CHAT_ID"        # ID пользователя или канала/группы
-
-# --- API бирж (только публичные данные, ключи НЕ ТРЕБУЮТСЯ) ---
-BINGX_BASE_URL=https://open-api.bingx.com
-BINANCE_BASE_URL=https://fapi.binance.com
-
-# --- Параметры сканера ---
-SCAN_INTERVAL_SEC=300                          # Интервал цикла: 5 минут (300 сек)
-CORE_SYMBOLS=SUI-USDT,SEI-USDT,TIA-USDT        # Ядро отслеживания
-MAX_POOL_SIZE=15                               # Максимум кандидатов в цикле
-OI_WINDOW_HOURS=4                              # Окно дельты открытого интереса (4 часа)
-CARD_DEDUPE_TTL_HOURS=4                        # Защита от спама (не чаще 1 раза в 4ч на пару)
-```
-
----
-
-## 🚀 4. Вариант А: Запуск через PM2 (Рекомендуется)
-
-PM2 обеспечивает автоперезапуск при сбоях, ограничение памяти и автоматический подъем при перезагрузке сервера.
-
-### Шаг 4.1. Создание папки для логов и старт сервиса
-```bash
-mkdir -p logs
-pm2 start ecosystem.config.cjs
-```
-
-### Шаг 4.2. Настройка автозапуска при ребуте VPS
-```bash
-pm2 save
-pm2 startup
-# (Скопируйте и выполните команду sudo env PATH=..., которую выведет PM2)
-```
-
-### Шаг 4.3. Полезные команды PM2
-```bash
-pm2 status                      # Статус процесса
-pm2 logs scout-sentinel         # Просмотр логов в реальном времени
-pm2 restart scout-sentinel      # Перезапуск сервиса
-pm2 stop scout-sentinel         # Остановка
-pm2 monit                       # Графический монитор ресурсов (CPU/RAM)
-```
-
----
-
-## ⚙️ 5. Вариант Б: Запуск через systemd
-
-Если вы предпочитаете нативный системный демон Linux:
-
-### Шаг 5.1. Установка юнит-файла
-```bash
+# или systemd
 sudo cp scout-sentinel.service /etc/systemd/system/
-sudo systemctl daemon-reload
+sudo systemctl daemon-reload && sudo systemctl enable --now scout-sentinel
+journalctl -u scout-sentinel -f
 ```
 
-### Шаг 5.2. Запуск и включение автозагрузки
-```bash
-sudo systemctl enable --now scout-sentinel
-```
+`loop`: скан каждые `SCAN_INTERVAL_SEC`, оценка журнала раз в `CHECK_INTERVAL_SEC`, circuit breaker после `CIRCUIT_BREAKER_FAILURES` сбоев подряд, heartbeat в Telegram.
 
-### Шаг 5.3. Управление через systemctl и логи
-```bash
-sudo systemctl status scout-sentinel
-journalctl -u scout-sentinel -f -n 100 # Просмотр логов
-sudo systemctl restart scout-sentinel
-```
+## Ограничения
 
----
-
-## 🛡️ 6. Безопасность и архитектура отказоустойчивости
-
-1. **Принцип нулевого торгового риска (Read-Only)**:  
-   В Sentinel принципиально отсутствуют приватные ключи (`API_KEY` / `API_SECRET` с правами Trade). Модуль физически изолирован от управления средствами.
-2. **Circuit Breaker (Автоматический предохранитель)**:  
-   При 3 последовательных сбоях API или сетевых таймаутах сканер замедляет опрос на 60 секунд и отправляет предупреждение в Telegram.
-3. **Fail-Open логика**:  
-   Временная недоступность фандинга или дельты OI не роняет демон и не приводит к ложному VETO — сетапы оцениваются по доступным метрикам с отметкой в логах.
-4. **Умный троттлинг**:  
-   Запросы к BingX батчатся с задержкой 250 мс и параллельностью не более 3 запросов, исключая риск получения HTTP 429 от биржи.
+- Нет CVD и Event Shield: в карточке стоит «события проверить вручную».
+- Пара без истории OI на Binance в ручном скане не проходит в A («нет данных OI»). В loop история OI BingX набирается трекером, и через 4ч такие пары начинают оцениваться.
+- Если свечи взяты с Binance и цена расходится с BingX больше 0.5%, ставится флаг «уровни сверить на BingX».

@@ -134,7 +134,8 @@ export function calculateVolumeSMA(candles: readonly Candle[], period: number = 
 export function detectAccumulationBase(
   dailyCandles: readonly Candle[],
   minDays: number = MIN_BASE_DAYS,
-  maxDays: number = MAX_BASE_DAYS
+  maxDays: number = MAX_BASE_DAYS,
+  maxRangePercent: number = MAX_BASE_RANGE_PERCENT
 ): AccumulationBase | null {
   if (dailyCandles.length < minDays) return null;
 
@@ -152,7 +153,7 @@ export function detectAccumulationBase(
 
     const rangePercent = ((high - low) / low) * 100;
 
-    if (rangePercent <= MAX_BASE_RANGE_PERCENT) {
+    if (rangePercent <= maxRangePercent) {
       bestBase = {
         durationDays: days,
         high,

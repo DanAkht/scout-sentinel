@@ -1,5 +1,5 @@
 [Unit]
-Description=Scout Sentinel - Crypto Market Intelligence Radar
+Description=Scout Sentinel v3 - analyst (lists A/B, journal 24/72h)
 After=network.target
 
 [Service]
@@ -7,7 +7,7 @@ Type=simple
 User=root
 WorkingDirectory=/opt/scout-sentinel
 EnvironmentFile=/opt/scout-sentinel/.env
-ExecStart=/usr/bin/node /opt/scout-sentinel/sentinel-runner.js
+ExecStart=/usr/bin/node /opt/scout-sentinel/dist/cli.js loop
 Restart=always
 RestartSec=10
 LimitNOFILE=65535
