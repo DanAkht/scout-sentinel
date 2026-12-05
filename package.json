@@ -1,11 +1,14 @@
 {
   "name": "scout-sentinel",
-  "version": "3.0.0",
+  "version": "4.0.0",
   "description": "Scout Sentinel - Read-Only Quantitative Crypto Intelligence Radar (BingX & Binance)",
   "type": "module",
   "main": "dist/cli.js",
   "scripts": {
     "build": "tsc",
+    "brief": "npm run build --silent && node dist/cli.js brief",
+    "brief:telegram": "npm run build --silent && node dist/cli.js brief --telegram",
+    "report": "npm run build --silent && node dist/cli.js report",
     "scan": "npm run build --silent && node dist/cli.js scan",
     "scan:telegram": "npm run build --silent && node dist/cli.js scan --telegram",
     "check": "npm run build --silent && node dist/cli.js check",

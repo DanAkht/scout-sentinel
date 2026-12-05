@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MarketData } from "./market-data.js";
-import { runScanCommand, runCheckCommand, TelegramNotifier } from "./sentinel-runner.js";
+import { runScanCommand, runCheckCommand, runBriefCommand, TelegramNotifier } from "./sentinel-runner.js";
 import { loadJournal } from "./journal.js";
 import { D1_MS, H1_MS, H4_MS, type Candle } from "./indicators.js";
 import { NOW, rocketCandles, swingCandles, testConfig } from "./test-fixtures.js";
@@ -87,9 +87,9 @@ class FakeNotifier extends TelegramNotifier {
   }
 }
 
-function setup() {
+function setup(env: Record<string, string> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "sentinel-"));
-  const cfg = testConfig({ JOURNAL_PATH: join(dir, "journal.json"), TOP_N: "1", THROTTLE_DELAY_MS: "0" });
+  const cfg = testConfig({ JOURNAL_PATH: join(dir, "journal.json"), TOP_N: "1", THROTTLE_DELAY_MS: "0", ...env });
   const m = mockMarket();
   return { cfg, dir, ...m, md: new MarketData(cfg, m.fetchFn) };
 }
@@ -148,6 +148,27 @@ describe("Интеграция: scan → журнал → Telegram", () => {
       assert.equal(c.method, "GET", c.url);
       assert.ok(!/\/trade\/|\/order|\/account|\/user\//i.test(c.url), c.url);
     }
+  });
+});
+
+describe("Интеграция: brief → журнал → Telegram (ТЗ v2.1)", () => {
+  it("стоп 8%: AAA уходит в 🟡 с непройденным «Стоп», BBB — 🟢; повтор на следующий день — «день 2»", async () => {
+    const { cfg, md } = setup({ A_MAX_STOP_PCT: "8" });
+    const notifier = new FakeNotifier();
+    const r = await runBriefCommand(cfg, { telegram: true, md, notifier, now: NOW, log: () => {} });
+    assert.deepEqual(r.selection.A.map((i) => [i.card.symbol, i.status, i.failed.map((f) => f.name)]), [["AAA-USDT", "WATCH", ["Стоп"]]]);
+    assert.deepEqual(r.selection.B.map((i) => [i.card.symbol, i.status]), [["BBB-USDT", "READY"]]);
+    const text = notifier.sent.join("\n");
+    assert.match(text, /🟡 <b>AAA-USDT · A · LONG<\/b>/);
+    assert.match(text, /❌ стоп 8\.33% \(нужно ≤8%\)/);
+    assert.match(text, /🟢 <b>BBB-USDT · B · LONG<\/b>/);
+    const j = loadJournal(cfg.journalPath);
+    assert.equal(j.entries.length, 2);
+    assert.ok(j.entries.every((e) => e.sentToTelegram));
+
+    const r2 = await runBriefCommand(cfg, { telegram: false, md, now: NOW + 60_000, log: () => {} });
+    assert.equal(r2.selection.A[0]!.repeatDay, 2);
+    assert.equal(loadJournal(cfg.journalPath).entries.length, 2, "повтор в пределах TTL не создаёт записей");
   });
 });
 

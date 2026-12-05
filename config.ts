@@ -18,7 +18,8 @@ export interface ListAConfig {
   fundingMax: number;        // выше — veto
   maxWickPct: number;        // верхняя тень свечи пробоя, veto
   maxExtensionPct: number;   // цена выше хая базы, veto
-  minRR: number;             // R:R до TP1, veto ниже
+  minRR: number;             // R:R до TP1
+  maxStopPct: number;        // стоп до инвалидации, % (ТЗ v2.1: 🟢 только при ≤)
   ttlHours: number;
   maxCards: number;
 }
@@ -33,8 +34,17 @@ export interface ListBConfig {
   fundingMin: number;
   fundingMax: number;
   minRR: number;
+  maxStopPct: number;
   ttlHours: number;
   maxCards: number;
+}
+
+export interface BriefConfig {
+  hourMsk: number;           // время утреннего брифа, час по Москве (ТЗ v2.1: 07:00)
+  watchPerList: number;      // максимум 🟡 на список
+  maxWatchFailed: number;    // 🟡 = не пройдено 1..N фильтров
+  repeatGapHours: number;    // монета считается «повтором», если прошлое появление было не раньше N ч назад
+  maxMessageChars: number;   // разбиение длинного брифа на сообщения Telegram
 }
 
 export interface SentinelConfig {
@@ -55,6 +65,7 @@ export interface SentinelConfig {
 
   listA: ListAConfig;
   listB: ListBConfig;
+  brief: BriefConfig;
 
   journalPath: string;
   scanIntervalSec: number;      // режим loop
@@ -116,6 +127,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SentinelConfig
       maxWickPct: num(env, "A_MAX_WICK_PCT", 35),
       maxExtensionPct: num(env, "A_MAX_EXTENSION_PCT", 15),
       minRR: num(env, "A_MIN_RR", 2.0),
+      maxStopPct: num(env, "A_MAX_STOP_PCT", 8),
       ttlHours: num(env, "A_TTL_HOURS", 72),
       maxCards: num(env, "A_MAX_CARDS", 5),
     },
@@ -129,8 +141,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SentinelConfig
       fundingMin: num(env, "B_FUNDING_MIN", -0.0002),
       fundingMax: num(env, "B_FUNDING_MAX", 0.0003),
       minRR: num(env, "B_MIN_RR", 2.5),
+      maxStopPct: num(env, "B_MAX_STOP_PCT", 8),
       ttlHours: num(env, "B_TTL_HOURS", 48),
       maxCards: num(env, "B_MAX_CARDS", 5),
+    },
+    brief: {
+      hourMsk: num(env, "BRIEF_HOUR_MSK", 7),
+      watchPerList: num(env, "BRIEF_WATCH_PER_LIST", 3),
+      maxWatchFailed: num(env, "BRIEF_MAX_WATCH_FAILED", 2),
+      repeatGapHours: num(env, "BRIEF_REPEAT_GAP_HOURS", 36),
+      maxMessageChars: num(env, "BRIEF_MAX_MESSAGE_CHARS", 3800),
     },
 
     journalPath: env.JOURNAL_PATH ?? "./data/journal.json",

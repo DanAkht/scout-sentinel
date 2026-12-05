@@ -11,7 +11,9 @@ export const HOUR0 = Math.floor(NOW / H1_MS) * H1_MS; // начало форми
 export const H4_0 = Math.floor(NOW / H4_MS) * H4_MS;
 
 export function testConfig(env: Record<string, string> = {}): SentinelConfig {
-  return loadConfig({ JOURNAL_PATH: "/tmp/sentinel-test/journal.json", TELEGRAM_ENABLED: "false", ...env });
+  // Фикстура A: база 1.00–1.20, стоп до середины 8.33%. Лимит стопа (ТЗ v2.1, 8%) отдельно проверяется в brief.test.ts;
+  // здесь 10%, чтобы прежние тесты логики списков проверяли то же, что и раньше.
+  return loadConfig({ JOURNAL_PATH: "/tmp/sentinel-test/journal.json", TELEGRAM_ENABLED: "false", A_MAX_STOP_PCT: "10", ...env });
 }
 
 export function ticker(symbol: string, quoteVolume: number, lastPrice = 1, spreadPct = 0.02): MarketTicker {

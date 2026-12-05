@@ -1,17 +1,22 @@
 /**
- * sentinel-runner.ts — команды Scout Sentinel (ТЗ 1.2, п. 9):
+ * sentinel-runner.ts — команды Scout Sentinel (ТЗ 1.2, п. 9; ТЗ v2.1 — бриф):
+ *  - runBriefCommand: скан → бриф 🟢/🟡 с ходом мысли → журнал (+ Telegram по флагу);
+ *  - runReportCommand: ожидание в R по статусам и по непройденным фильтрам;
  *  - runScanCommand: один проход по спискам A/B → консоль + журнал (+ Telegram по флагу);
  *  - runCheckCommand: оценка карточек журнала через 24ч / 72ч;
- *  - SentinelLoop: scan по SCAN_INTERVAL_SEC + check по CHECK_INTERVAL_SEC (режим VPS).
+ *  - SentinelLoop: бриф раз в сутки в BRIEF_HOUR_MSK, check каждые CHECK_INTERVAL_SEC (режим VPS).
  * Прежний отбор (ядро SUI/SEI/TIA + топ-15 по объёму, скопированный у бота) удалён.
  * Только чтение рынка: торговых ключей и эндпоинтов ордеров нет.
  */
 import type { SentinelConfig } from "./config.js";
 import { formatCard } from "./card.js";
-import { addCards, evaluateOutcome, formatSummary, loadJournal, saveJournal, summarize } from "./journal.js";
+import {
+  addCards, briefReport, evaluateOutcome, formatBriefReport, formatSummary, loadJournal, saveJournal, summarize,
+} from "./journal.js";
 import { MarketData } from "./market-data.js";
 import { runScan, summarizeRejections, type ScanReport } from "./scan.js";
-import { H1_MS } from "./indicators.js";
+import { closedCandles, D1_MS, H1_MS, H4_MS, trendOf } from "./indicators.js";
+import { briefBlocks, recordBrief, selectBrief, splitMessages, toPlain, type BriefSelection, type BtcContext } from "./brief.js";
 
 type TelegramSettings = Pick<
   SentinelConfig,
@@ -146,17 +151,125 @@ export async function runCheckCommand(
     }
   }
   saveJournal(cfg.journalPath, journal);
-  const summary = `${formatSummary(summarize(journal, 24))}\n${formatSummary(summarize(journal, 72))}`;
+  const summary =
+    `${formatSummary(summarize(journal, 24))}\n${formatSummary(summarize(journal, 72))}\n\n` +
+    `${formatBriefReport(briefReport(journal, 24))}\n${formatBriefReport(briefReport(journal, 72))}`;
   log(`Оценено карточек: ${evaluated}\n${summary}`);
   return { evaluated, summary };
 }
 
-/** Режим VPS: цикл scan/check, Circuit Breaker на ошибки API, graceful shutdown. */
+export interface BriefCommandResult {
+  report: ScanReport;
+  selection: BriefSelection;
+  messages: string[];
+  sent: number;
+  added: number;
+  updated: number;
+}
+
+async function btcContext(md: MarketData, now: number): Promise<BtcContext> {
+  try {
+    const d1 = closedCandles((await md.candles("BTC-USDT", "1d", 60, now)).candles, D1_MS, now);
+    const h4 = closedCandles((await md.candles("BTC-USDT", "4h", 120, now)).candles, H4_MS, now);
+    const last = h4[h4.length - 1];
+    const prev = h4[h4.length - 7];
+    return {
+      trend1d: d1.length >= 25 ? trendOf(d1) : undefined,
+      trend4h: h4.length >= 25 ? trendOf(h4) : undefined,
+      price: last?.close,
+      change24hPct: last && prev ? ((last.close - prev.close) / prev.close) * 100 : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
+/** Утренний бриф (ТЗ v2.1): приходит всегда, даже если готовых сетапов нет. */
+export async function runBriefCommand(
+  cfg: SentinelConfig,
+  opts: { telegram: boolean; md?: MarketData; notifier?: TelegramNotifier; now?: number; log?: (s: string) => void } = { telegram: false }
+): Promise<BriefCommandResult> {
+  const log = opts.log ?? console.log;
+  const md = opts.md ?? new MarketData(cfg);
+  const now = opts.now ?? Date.now();
+  const report = await runScan(cfg, md, now);
+  const selection = selectBrief(report.assessmentsA, report.assessmentsB, cfg);
+
+  const journal = loadJournal(cfg.journalPath);
+  const { added, updated } = recordBrief(journal, selection, now, cfg.brief);
+
+  const btc = await btcContext(md, now);
+  const blocks = briefBlocks(selection, {
+    now,
+    tickers: report.tickers,
+    universeA: report.universeA,
+    universeB: report.universeB,
+    btc,
+    topRejections: summarizeRejections(report.rejections, 3),
+  });
+  const messages = splitMessages(blocks, cfg.brief.maxMessageChars);
+  log(toPlain(messages.join("\n\n")));
+
+  let sent = 0;
+  if (opts.telegram) {
+    const notifier = opts.notifier ?? new TelegramNotifier(cfg);
+    for (const m of messages) if (await notifier.sendMessage(m)) sent++;
+    if (sent === messages.length) {
+      for (const it of [...selection.A, ...selection.B]) {
+        const e = journal.entries.find((x) => x.card.id === it.card.id);
+        if (e) e.sentToTelegram = true;
+      }
+    }
+  }
+  saveJournal(cfg.journalPath, journal);
+  log(`\nЖурнал: новых записей ${added}, повторов ${updated}${opts.telegram ? `, сообщений в Telegram ${sent}/${messages.length}` : ""} → ${cfg.journalPath}`);
+  return { report, selection, messages, sent, added, updated };
+}
+
+/** Отчёт: ожидание в R по 🟢 / 🟡 и по непройденным фильтрам (24ч и 72ч). */
+export function runReportCommand(cfg: SentinelConfig, opts: { log?: (s: string) => void } = {}): string {
+  const log = opts.log ?? console.log;
+  const journal = loadJournal(cfg.journalPath);
+  const text = `${formatBriefReport(briefReport(journal, 24))}\n\n${formatBriefReport(briefReport(journal, 72))}`;
+  log(text);
+  return text;
+}
+
+/** Час и дата по Москве (UTC+3, без перехода на летнее время). */
+export function mskParts(ts: number): { hour: number; day: string } {
+  const d = new Date(ts + 3 * H1_MS);
+  return { hour: d.getUTCHours(), day: d.toISOString().slice(0, 10) };
+}
+
+/**
+ * Решение одного тика loop: пора ли бриф, прогрев OI или ничего.
+ * Прогрев: тихий скан в часы перед брифом, чтобы трекер OI BingX набрал историю
+ * для пар без Binance (окно OI_WINDOW_HOURS).
+ */
+export function loopAction(
+  now: number,
+  briefHourMsk: number,
+  lastBriefAt: number | undefined,
+  lastWarmHourKey: string | undefined,
+  warmupHours: number
+): { action: "brief" | "warmup" | "idle"; hourKey: string } {
+  const { hour, day } = mskParts(now);
+  const hourKey = `${day}T${hour}`;
+  if (hour === briefHourMsk) {
+    const done = lastBriefAt !== undefined && mskParts(lastBriefAt).day === day && mskParts(lastBriefAt).hour === briefHourMsk;
+    return { action: done ? "idle" : "brief", hourKey };
+  }
+  const hoursBefore = (briefHourMsk - hour + 24) % 24;
+  if (hoursBefore >= 1 && hoursBefore <= warmupHours && lastWarmHourKey !== hourKey) return { action: "warmup", hourKey };
+  return { action: "idle", hourKey };
+}
+
+/** Режим VPS: бриф раз в сутки, check по расписанию, прогрев OI, Circuit Breaker, graceful shutdown. */
 export class SentinelLoop {
   private running = false;
   private failures = 0;
-  private cycles = 0;
   private lastCheck = 0;
+  private lastWarmHourKey: string | undefined;
   private readonly md: MarketData;
   private readonly notifier: TelegramNotifier;
   private wake: (() => void) | undefined;
@@ -171,34 +284,38 @@ export class SentinelLoop {
     this.running = true;
     process.once("SIGINT", () => this.stop());
     process.once("SIGTERM", () => this.stop());
+    const hh = String(this.cfg.brief.hourMsk).padStart(2, "0");
     await this.notifier.sendMessage(
-      `🚀 <b>SCOUT SENTINEL · loop запущен</b>\nСписки A/B, скан каждые ${Math.round(this.cfg.scanIntervalSec / 60)} мин, оценка журнала каждые ${Math.round(this.cfg.checkIntervalSec / 60)} мин.`
+      `🚀 <b>SCOUT SENTINEL · loop запущен</b>\nБриф каждый день в ${hh}:00 МСК, оценка журнала каждые ${Math.round(this.cfg.checkIntervalSec / 60)} мин.`
     );
+    const warmupHours = this.cfg.oiWindowHours + 1;
 
     while (this.running) {
-      const started = Date.now();
       try {
-        this.cycles++;
-        await runScanCommand(this.cfg, { telegram: true, md: this.md, notifier: this.notifier });
+        const now = Date.now();
+        const journal = loadJournal(this.cfg.journalPath);
+        const step = loopAction(now, this.cfg.brief.hourMsk, journal.lastBriefAt, this.lastWarmHourKey, warmupHours);
+        if (step.action === "brief") {
+          await runBriefCommand(this.cfg, { telegram: true, md: this.md, notifier: this.notifier, now });
+        } else if (step.action === "warmup") {
+          await runScan(this.cfg, this.md, now); // тихо: только снимки OI BingX
+          this.lastWarmHourKey = step.hourKey;
+        }
         if (Date.now() - this.lastCheck >= this.cfg.checkIntervalSec * 1000) {
           await runCheckCommand(this.cfg, { md: this.md });
           this.lastCheck = Date.now();
         }
         this.failures = 0;
-        if (this.cycles % this.cfg.heartbeatEveryCycles === 0) {
-          await this.notifier.sendMessage(`💓 <b>SCOUT SENTINEL · heartbeat #${this.cycles}</b>`);
-        }
       } catch (err) {
         this.failures++;
         const msg = err instanceof Error ? err.message : String(err);
         console.error(`[loop] ошибка цикла (${this.failures} подряд): ${msg}`);
         if (this.failures >= this.cfg.circuitBreakerThreshold) {
           await this.notifier.sendMessage(`⚠️ <b>SCOUT SENTINEL · Circuit Breaker</b>\n${this.failures} сбоев подряд: <code>${msg}</code>`);
-          await this.sleep(60_000);
+          await this.sleep(10 * 60_000);
         }
       }
-      const wait = Math.max(this.cfg.scanIntervalSec * 1000 - (Date.now() - started), 5_000);
-      await this.sleep(wait);
+      await this.sleep(60_000);
     }
     await this.notifier.sendMessage("🛑 <b>SCOUT SENTINEL · loop остановлен</b>");
   }

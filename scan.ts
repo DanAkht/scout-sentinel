@@ -4,8 +4,9 @@
 import type { SentinelConfig } from "./config.js";
 import type { SentinelCard } from "./card.js";
 import { MarketData, mapThrottled } from "./market-data.js";
-import { evaluateRocket, rocketDailyPrecheck, type EvalOutcome } from "./rockets.js";
-import { evaluateSwing } from "./swing.js";
+import { assessRocket, rocketDailyAssess } from "./rockets.js";
+import { assessSwing } from "./swing.js";
+import { toOutcome, type Assessment, type EvalOutcome } from "./assess.js";
 import { buildUniverse, type MarketTicker } from "./universe.js";
 import { toBinanceSymbol } from "./binance-adapter.js";
 import type { Candle } from "./indicators.js";
@@ -27,6 +28,9 @@ export interface ScanReport {
   overflowA: number; // прошли, но не влезли в лимит
   overflowB: number;
   rejections: ScanRejection[];
+  /** Полные оценки по всем фильтрам (ТЗ v2.1) — из них собирается бриф. */
+  assessmentsA: Assessment[];
+  assessmentsB: Assessment[];
   durationMs: number;
 }
 
@@ -64,17 +68,22 @@ export async function runScan(cfg: SentinelConfig, md: MarketData, now: number =
   const record = (list: "A" | "B", o: EvalOutcome) => {
     if (!o.passed) rejections.push({ symbol: o.symbol, list, kind: o.kind, reason: o.reason });
   };
+  const assessmentsA: Assessment[] = [];
+  const assessmentsB: Assessment[] = [];
 
   // ---------- Список A ----------
   const passedA: SentinelCard[] = [];
   await mapThrottled(uni.listA, cfg.concurrency, cfg.delayBetweenBatchesMs, async (t) => {
     try {
       const d1 = await md.candles(t.symbol, "1d", 200, now);
-      const pre = rocketDailyPrecheck(t, d1.candles, cfg.listA, now);
-      if (pre) return record("A", pre);
+      const pre = rocketDailyAssess(t, d1.candles, cfg.listA, now);
+      if (pre) {
+        assessmentsA.push(pre);
+        return record("A", toOutcome(pre));
+      }
       const h1 = await md.candles(t.symbol, "1h", 60, now);
       const oi = await md.deltaOi(t.symbol, now);
-      const res = evaluateRocket(
+      const a = assessRocket(
         {
           ticker: t,
           candles1d: d1.candles,
@@ -89,6 +98,8 @@ export async function runScan(cfg: SentinelConfig, md: MarketData, now: number =
         },
         cfg.listA
       );
+      assessmentsA.push(a);
+      const res = toOutcome(a);
       if (res.passed) passedA.push(res.card);
       else record("A", res);
     } catch (e) {
@@ -110,7 +121,7 @@ export async function runScan(cfg: SentinelConfig, md: MarketData, now: number =
       const d1 = await md.candles(t.symbol, "1d", 100, now);
       const h4 = await md.candles(t.symbol, "4h", h4Limit, now);
       const h1 = await md.candles(t.symbol, "1h", 100, now);
-      const res = evaluateSwing(
+      const a = assessSwing(
         {
           ticker: t,
           candles1d: d1.candles,
@@ -125,6 +136,8 @@ export async function runScan(cfg: SentinelConfig, md: MarketData, now: number =
         },
         cfg.listB
       );
+      assessmentsB.push(a);
+      const res = toOutcome(a);
       if (res.passed) passedB.push(res.card);
       else record("B", res);
     } catch (e) {
@@ -146,6 +159,8 @@ export async function runScan(cfg: SentinelConfig, md: MarketData, now: number =
     overflowA: Math.max(0, passedA.length - cfg.listA.maxCards),
     overflowB: Math.max(0, passedB.length - cfg.listB.maxCards),
     rejections,
+    assessmentsA,
+    assessmentsB,
     durationMs: Date.now() - started,
   };
 }

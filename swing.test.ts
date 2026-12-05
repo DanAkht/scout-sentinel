@@ -40,7 +40,7 @@ describe("Список B — свинг: проходит", () => {
 
 describe("Список B — свинг: отказы и veto", () => {
   it("R:R до TP1 < 2.5 → VETO", () => {
-    assert.match(reason(evaluateSwing(input({ targetHigh: 1.95 }), cfg)), /veto: R:R до TP1/);
+    assert.match(reason(evaluateSwing(input({ targetHigh: 1.95 }), cfg)), /reject: R:R до TP1/);
   });
 
   it("BTC закрылся под последним 4H-свингом → VETO для LONG", () => {

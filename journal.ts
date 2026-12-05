@@ -12,6 +12,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync } from "node:fs";
 import { dirname } from "node:path";
 import type { ListId, SentinelCard } from "./card.js";
+import type { BriefStatus, Check } from "./assess.js";
 import { H1_MS, MIN_MS, type Candle } from "./indicators.js";
 
 export interface Outcome {
@@ -32,16 +33,33 @@ export interface Outcome {
   source: string;
 }
 
+/** Появление монеты в брифе (ТЗ v2.1, повторы). */
+export interface Appearance {
+  at: number;
+  status: BriefStatus;
+  day: number;                              // «повтор, день N»; 1 — первое появление
+  failed: string[];                         // имена непройденных фильтров
+  checks: Array<{ name: string; ok: boolean }>;
+}
+
 export interface JournalEntry {
   card: SentinelCard;
   sentToTelegram: boolean;
   outcome24?: Outcome | undefined;
   outcome72?: Outcome | undefined;
+  /** Только для записей из брифа (v2.1). У записей `scan` (v1.2) поля нет. */
+  briefStatus?: BriefStatus | undefined;
+  checks?: Check[] | undefined;             // проверка на момент создания записи
+  failed?: string[] | undefined;
+  appearances?: Appearance[] | undefined;
+  supersededBy?: string | undefined;        // 🟡 стал 🟢 — новая запись с новыми уровнями
 }
 
 export interface Journal {
   version: 1;
   entries: JournalEntry[];
+  /** Время последнего отправленного брифа: защита от повтора после перезапуска loop. */
+  lastBriefAt?: number | undefined;
 }
 
 export function loadJournal(path: string): Journal {
@@ -237,4 +255,79 @@ export function formatSummary(rows: readonly ListSummary[]): string {
         `истекли без триггера ${r.expired}, средний результат ${r.triggered ? r.avgR.toFixed(2) + "R" : "—"}`
     )
     .join("\n");
+}
+
+/* ---------------- Отчёт по брифам (ТЗ v2.1, п. 6–7) ---------------- */
+
+export type ReportGroup = "READY" | "WATCH" | "SCAN";
+
+export interface GroupStats {
+  group: string;
+  entries: number;      // оценённых записей
+  triggered: number;
+  tp1: number;
+  invalidated: number;
+  expired: number;
+  avgR: number;         // по активированным
+  sumR: number;
+}
+
+function stats(group: string, outs: readonly Outcome[]): GroupStats {
+  const trig = outs.filter((o) => o.triggered);
+  const sumR = trig.reduce((s, o) => s + o.resultR, 0);
+  return {
+    group,
+    entries: outs.length,
+    triggered: trig.length,
+    tp1: trig.filter((o) => o.first === "TP1").length,
+    invalidated: trig.filter((o) => o.first === "INVALIDATION").length,
+    expired: outs.filter((o) => o.expiredWithoutTrigger).length,
+    avgR: trig.length ? Number((sumR / trig.length).toFixed(2)) : 0,
+    sumR: Number(sumR.toFixed(2)),
+  };
+}
+
+export function groupOf(e: JournalEntry): ReportGroup {
+  return e.briefStatus ?? "SCAN";
+}
+
+export interface BriefReport {
+  horizonH: 24 | 72;
+  byStatus: GroupStats[];
+  watchByFilter: GroupStats[];   // 🟡 по непройденному фильтру (запись с двумя фильтрами входит в обе строки)
+  pending: number;               // записей без оценки на этом горизонте
+}
+
+export function briefReport(journal: Journal, horizonH: 24 | 72): BriefReport {
+  const outOf = (e: JournalEntry) => (horizonH === 24 ? e.outcome24 : e.outcome72);
+  const byStatus = (["READY", "WATCH", "SCAN"] as const).map((g) =>
+    stats(g, journal.entries.filter((e) => groupOf(e) === g).map(outOf).filter((o): o is Outcome => !!o))
+  ).filter((r) => r.group !== "SCAN" || r.entries > 0);
+  const filters = new Map<string, Outcome[]>();
+  for (const e of journal.entries.filter((x) => x.briefStatus === "WATCH")) {
+    const o = outOf(e);
+    if (!o) continue;
+    for (const f of e.failed ?? []) filters.set(f, [...(filters.get(f) ?? []), o]);
+  }
+  const watchByFilter = [...filters.entries()]
+    .map(([f, outs]) => stats(f, outs))
+    .sort((a, b) => b.entries - a.entries);
+  const pending = journal.entries.filter((e) => !outOf(e)).length;
+  return { horizonH, byStatus, watchByFilter, pending };
+}
+
+export function formatBriefReport(r: BriefReport): string {
+  const name: Record<string, string> = { READY: "🟢 Готов", WATCH: "🟡 Наблюдать", SCAN: "Карточки scan v1.2" };
+  const pctOf = (a: number, b: number) => (b ? `${Math.round((a / b) * 100)}%` : "—");
+  const row = (s: GroupStats, label: string) =>
+    `${label}: записей ${s.entries}, активировано ${s.triggered} (${pctOf(s.triggered, s.entries)}), ` +
+    `TP1 первым ${s.tp1}, инвалидация первой ${s.invalidated}, не активировано ${s.expired}, ` +
+    `ожидание ${s.triggered ? `${s.avgR.toFixed(2)}R` : "—"}, сумма ${s.triggered ? `${s.sumR.toFixed(2)}R` : "—"}`;
+  const lines = [`Горизонт ${r.horizonH}ч (без оценки пока: ${r.pending})`];
+  for (const s of r.byStatus) lines.push(row(s, name[s.group] ?? s.group));
+  if (r.watchByFilter.length) {
+    lines.push("🟡 по непройденному фильтру:");
+    for (const s of r.watchByFilter) lines.push("  " + row(s, s.group));
+  }
+  return lines.join("\n");
 }

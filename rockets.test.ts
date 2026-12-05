@@ -123,7 +123,7 @@ describe("Список A — ракеты: отказы и veto", () => {
 
   it("R:R до TP1 < 2.0 → VETO", () => {
     const o = evaluateRocket(input({}, { swingHighAbove: 1.25 }), cfg);
-    assert.match(reason(o), /veto: R:R до TP1 0.50 < 2/);
+    assert.match(reason(o), /reject: R:R до TP1 0.50 < 2/);
   });
 
   it("цена ниже базы → отказ", () => {

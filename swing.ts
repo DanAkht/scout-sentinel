@@ -1,5 +1,5 @@
 /**
- * swing.ts — список B «Ликвидные свинг-сетапы» (ТЗ 1.2, п. 7). LONG и SHORT.
+ * swing.ts — список B «Ликвидные свинг-сетапы» (ТЗ 1.2, п. 7; ТЗ v2.1 — полная проверка). LONG и SHORT.
  */
 import type { ListBConfig } from "./config.js";
 import { fmtPrice, riskReward, type Direction, type SentinelCard } from "./card.js";
@@ -7,7 +7,7 @@ import { findSwingFractals } from "./sentinel-levels.js";
 import {
   atr, atrSeries, closedCandles, D1_MS, H1_MS, H4_MS, median, trendOf, type Candle, type Trend,
 } from "./indicators.js";
-import type { EvalOutcome } from "./rockets.js";
+import { toOutcome, type Assessment, type Check, type EvalOutcome } from "./assess.js";
 import type { MarketTicker } from "./universe.js";
 
 export interface SwingInput {
@@ -119,59 +119,77 @@ export function btcAgainst(btc4h: readonly Candle[], direction: Direction): bool
   return direction === "LONG" ? last.close < lastSwing.price : last.close > lastSwing.price;
 }
 
-const fail = (symbol: string, kind: "reject" | "veto", reason: string): EvalOutcome => ({ symbol, passed: false, kind, reason });
-
 const trendName = (t: Trend) => (t === "UP" ? "вверх" : t === "DOWN" ? "вниз" : "нейтр.");
+const pctStr = (f: number, d = 4) => `${(f * 100).toFixed(d)}%`;
 
-export function evaluateSwing(input: SwingInput, cfg: ListBConfig): EvalOutcome {
+export function assessSwing(input: SwingInput, cfg: ListBConfig): Assessment {
   const { ticker, now } = input;
-  const sym = ticker.symbol;
+  const symbol = ticker.symbol;
   const price = ticker.lastPrice;
+  const checks: Check[] = [];
+  const stop = (reason: string): Assessment => ({ symbol, list: "B", checks, hardStop: { reason, kind: "reject" } });
 
   const d1 = closedCandles(input.candles1d, D1_MS, now);
   const h4 = closedCandles(input.candles4h, H4_MS, now);
   const h1 = closedCandles(input.candles1h, H1_MS, now);
   const needH4 = 15 + cfg.atrMedianDays * 6;
-  if (d1.length < 25) return fail(sym, "reject", `нет данных: 1D свечей ${d1.length} < 25`);
-  if (h4.length < needH4) return fail(sym, "reject", `нет данных: 4H свечей ${h4.length} < ${needH4}`);
-  if (h1.length < 20) return fail(sym, "reject", `нет данных: 1H свечей ${h1.length} < 20`);
+  if (d1.length < 25) return stop(`нет данных: 1D свечей ${d1.length} < 25`);
+  if (h4.length < needH4) return stop(`нет данных: 4H свечей ${h4.length} < ${needH4}`);
+  if (h1.length < 20) return stop(`нет данных: 1H свечей ${h1.length} < 20`);
 
   // Живой рынок
   const atr4 = atr(h4, 14);
   const atrMed = median(atrSeries(h4, 14).slice(-cfg.atrMedianDays * 6));
-  if (atr4 < atrMed) return fail(sym, "reject", `ATR 4H ниже медианы за ${cfg.atrMedianDays} дн.`);
+  const atrRatio = atrMed > 0 ? atr4 / atrMed : 0;
+  checks.push({
+    name: "ATR", ok: atr4 >= atrMed, fact: `ATR 4H / медиана ${atrRatio.toFixed(2)}x`, need: "≥1.00x",
+    reason: `ATR 4H ниже медианы за ${cfg.atrMedianDays} дн.`,
+  });
   const atr1 = atr(h1, 14);
 
-  // Уровень + снятие + близость цены
+  // Уровень + снятие + близость цены (без снятия нет направления и уровней)
   const levels = collectKeyLevels(d1, h4);
   const sweeps = findSweeps(levels, h4, h1, cfg.sweepLookbackBars).filter(
     (s) => Math.abs(price - s.level.price) <= cfg.levelAtrMult * atr4
   );
-  if (sweeps.length === 0) return fail(sym, "reject", "нет снятого пула ликвидности рядом с ценой");
+  if (sweeps.length === 0) return stop("нет снятого пула ликвидности рядом с ценой");
   sweeps.sort((a, b) => b.candle.timestamp - a.candle.timestamp || Math.abs(price - a.level.price) - Math.abs(price - b.level.price));
   const sw = sweeps[0]!;
   const dir = sw.direction;
   const level = sw.level.price;
+  checks.push({
+    name: "Снятие", ok: true,
+    fact: `снятие ${sw.level.label} ${fmtPrice(level)} на ${sw.tf} с возвратом`,
+    need: `за ${cfg.sweepLookbackBars} свечи, ≤${cfg.levelAtrMult} ATR 4H от цены`,
+  });
 
   // Тренд
   const t1d = trendOf(d1);
   const t4h = trendOf(h4);
   const want: Trend = dir === "LONG" ? "UP" : "DOWN";
-  if (t1d !== want || t4h !== want) {
-    return fail(sym, "reject", `тренд не в сторону ${dir}: 1D ${trendName(t1d)}, 4H ${trendName(t4h)}`);
-  }
+  checks.push({
+    name: "Тренд", ok: t1d === want && t4h === want,
+    fact: `тренд 1D ${trendName(t1d)}, 4H ${trendName(t4h)}`, need: `оба ${trendName(want)}`,
+    reason: `тренд не в сторону ${dir}: 1D ${trendName(t1d)}, 4H ${trendName(t4h)}`,
+  });
 
   // Funding
   const f = input.fundingRate;
-  if (f === undefined) return fail(sym, "reject", "нет данных funding");
-  if (f < cfg.fundingMin || f > cfg.fundingMax) {
-    return fail(sym, "reject", `funding ${(f * 100).toFixed(4)}% вне ${(cfg.fundingMin * 100).toFixed(2)}…+${(cfg.fundingMax * 100).toFixed(2)}%`);
-  }
+  if (f === undefined) return stop("нет данных funding");
+  checks.push({
+    name: "Funding", ok: f >= cfg.fundingMin && f <= cfg.fundingMax,
+    fact: `funding ${pctStr(f)}`, need: `${pctStr(cfg.fundingMin, 2)}…+${pctStr(cfg.fundingMax, 2)}`,
+    reason: `funding ${pctStr(f)} вне ${pctStr(cfg.fundingMin, 2)}…+${pctStr(cfg.fundingMax, 2)}`,
+  });
 
-  // BTC
+  // BTC — veto
   const btc = btcAgainst(closedCandles(input.btc4h, H4_MS, now), dir);
-  if (btc === undefined) return fail(sym, "reject", "нет данных BTC 4H");
-  if (btc) return fail(sym, "veto", `BTC против ${dir}: 4H-закрытие за последним свингом`);
+  if (btc === undefined) return stop("нет данных BTC 4H");
+  checks.push({
+    name: "BTC", ok: !btc, veto: true,
+    fact: btc ? `BTC против ${dir}` : `BTC не против ${dir}`, need: "4H-закрытие BTC не за последним свингом",
+    reason: `BTC против ${dir}: 4H-закрытие за последним свингом`,
+  });
 
   // Статус, вход, инвалидация
   const last1h = h1[h1.length - 1]!;
@@ -182,7 +200,7 @@ export function evaluateSwing(input: SwingInput, cfg: ListBConfig): EvalOutcome 
     ? Math.min(sw.candle.low, ...after.map((c) => c.low))
     : Math.max(sw.candle.high, ...after.map((c) => c.high));
   const invalidation = dir === "LONG" ? extreme - cfg.invalidationAtrMult * atr1 : extreme + cfg.invalidationAtrMult * atr1;
-  if (dir === "LONG" ? entry <= invalidation : entry >= invalidation) return fail(sym, "reject", "цена за инвалидацией");
+  if (dir === "LONG" ? entry <= invalidation : entry >= invalidation) return stop("цена за инвалидацией");
 
   // Цели: несобранные пулы в сторону сделки
   const targetKind = dir === "LONG" ? "high" : "low";
@@ -196,13 +214,21 @@ export function evaluateSwing(input: SwingInput, cfg: ListBConfig): EvalOutcome 
     })
     .sort((a, b) => (dir === "LONG" ? a.price - b.price : b.price - a.price));
   const t1 = targets[0];
-  if (!t1) return fail(sym, "reject", "нет несобранного пула для цели");
+  if (!t1) return stop("нет несобранного пула для цели");
   const t2 = targets.find((lv) => (dir === "LONG" ? lv.price > t1.price * (1 + MIN_TARGET_GAP) : lv.price < t1.price * (1 - MIN_TARGET_GAP)));
 
   const rr1 = riskReward(dir, entry, invalidation, t1.price);
-  if (rr1 < cfg.minRR) return fail(sym, "veto", `R:R до TP1 ${rr1.toFixed(2)} < ${cfg.minRR}`);
-
+  checks.push({
+    name: "R:R", ok: rr1 >= cfg.minRR, fact: `R:R до TP1 ${rr1.toFixed(2)}`, need: `≥${cfg.minRR}`,
+    reason: `R:R до TP1 ${rr1.toFixed(2)} < ${cfg.minRR}`,
+  });
   const risk = Math.abs(entry - invalidation);
+  const stopPct = (risk / entry) * 100;
+  checks.push({
+    name: "Стоп", ok: stopPct <= cfg.maxStopPct, fact: `стоп ${stopPct.toFixed(2)}%`, need: `≤${cfg.maxStopPct}%`,
+    reason: `стоп ${stopPct.toFixed(2)}% > ${cfg.maxStopPct}%`,
+  });
+
   const flags: string[] = [];
   if (input.priceDivergencePct !== undefined && Math.abs(input.priceDivergencePct) > input.divergenceThresholdPct) {
     flags.push("уровни сверить на BingX");
@@ -210,9 +236,9 @@ export function evaluateSwing(input: SwingInput, cfg: ListBConfig): EvalOutcome 
   flags.push("события проверить вручную");
 
   const card: SentinelCard = {
-    id: `B:${sym}:${now}`,
+    id: `B:${symbol}:${now}`,
     list: "B",
-    symbol: sym,
+    symbol,
     direction: dir,
     status: triggered ? "TRIGGERED" : "WAITING",
     createdAt: now,
@@ -227,7 +253,7 @@ export function evaluateSwing(input: SwingInput, cfg: ListBConfig): EvalOutcome 
       level: invalidation,
       rule: `за экстремумом снятия ${fmtPrice(extreme)} + ${cfg.invalidationAtrMult} ATR 1H`,
     },
-    stopPct: (risk / entry) * 100,
+    stopPct,
     stopAtr: atr4 > 0 ? risk / atr4 : 0,
     atrLabel: "ATR 4H",
     tp1: { price: t1.price, label: t1.label },
@@ -235,14 +261,19 @@ export function evaluateSwing(input: SwingInput, cfg: ListBConfig): EvalOutcome 
     rr1,
     metrics: [
       `Снятие ${sw.tf} ${new Date(sw.candle.timestamp).toISOString().slice(5, 16).replace("T", " ")} UTC`,
-      `Тренд 1D/4H ${trendName(t1d)}`,
-      `ATR 4H / медиана ${(atr4 / atrMed).toFixed(2)}x`,
-      `Funding ${(f * 100).toFixed(4)}%`,
+      `Тренд 1D ${trendName(t1d)} / 4H ${trendName(t4h)}`,
+      `ATR 4H / медиана ${atrRatio.toFixed(2)}x`,
+      `Funding ${pctStr(f)}`,
       `Оборот BingX $${(ticker.quoteVolume / 1e6).toFixed(1)}M`,
     ],
     flags,
     sources: `свечи ${input.candleSource}, BTC 4H, funding BingX`,
     sortKey: rr1,
   };
-  return { symbol: sym, passed: true, card };
+  return { symbol, list: "B", checks, card };
+}
+
+/** Прежний интерфейс для `scan`: карточка, только если пройдены все фильтры. */
+export function evaluateSwing(input: SwingInput, cfg: ListBConfig): EvalOutcome {
+  return toOutcome(assessSwing(input, cfg));
 }
