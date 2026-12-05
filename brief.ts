@@ -181,7 +181,7 @@ export function conclusion(item: BriefItem): string {
   if (item.status === "READY") {
     return c.status === "TRIGGERED" ? `триггер уже сработал (${trig}); стоп за ${fmtPrice(c.invalidation.level)}` : `ждём ${trig}`;
   }
-  const needs = item.failed.map((f) => `${f.name} ${f.need}`);
+  const needs = item.failed.map((f) => `${f.name}: ${f.need}`);
   if (c.status !== "TRIGGERED") needs.push(trig);
   return `станет 🟢, если: ${needs.join("; ")}`;
 }

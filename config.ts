@@ -132,7 +132,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SentinelConfig
       maxCards: num(env, "A_MAX_CARDS", 5),
     },
     listB: {
-      minVolumeUsd: num(env, "B_MIN_VOLUME_USD", 50_000_000),
+      minVolumeUsd: num(env, "B_MIN_VOLUME_USD", 10_000_000),
       maxSpreadPct: num(env, "B_MAX_SPREAD_PCT", 0.05),
       levelAtrMult: num(env, "B_LEVEL_ATR_MULT", 1),
       sweepLookbackBars: num(env, "B_SWEEP_LOOKBACK_BARS", 3),

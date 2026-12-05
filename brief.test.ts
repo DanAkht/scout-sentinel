@@ -119,7 +119,7 @@ describe("Бриф: отбор", () => {
     assert.match(text, /Инвалидация: < 1\.1500/);
     assert.match(text, /❌ Объём факт \(нужно порог\)/);
     assert.match(text, /✅ R:R факт/);
-    assert.match(conclusion(sel.A[0]!), /станет 🟢, если: Объём порог; закрытие 1H > 1\.2000/);
+    assert.match(conclusion(sel.A[0]!), /станет 🟢, если: Объём: порог; закрытие 1H > 1\.2000/);
   });
 });
 

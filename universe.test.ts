@@ -12,7 +12,7 @@ describe("Universe: границы списков", () => {
     ticker("1000PEPE-USDT", 9e8, 0.01),
     ticker("SOL-USDT", 6e8, 100),
     ticker("HYPE-USDT", 3e8, 30),
-    ticker("SUI-USDT", 4e7, 1),      // в топ-3, но < $50M → отказ B
+    ticker("SUI-USDT", 9e6, 1),      // в топ-3, но < $10M → отказ B
     ticker("EVAA-USDT", 3e6, 1),     // A
     ticker("THIN-USDT", 1.5e6, 1),   // < $2M → не попадает
     ticker("WIDE-USDT", 5e6, 1, 0.3),// спред 0.3% > 0.15%
