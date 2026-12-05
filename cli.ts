@@ -4,7 +4,17 @@
 import { loadConfig } from "./config.js";
 import { runBriefCommand, runCheckCommand, runReportCommand, runScanCommand, SentinelLoop } from "./sentinel-runner.js";
 
+/** .env из рабочей папки (PM2, ручной запуск). Уже заданные переменные (systemd EnvironmentFile) не перезаписываются. */
+function loadDotEnv(): void {
+  try {
+    process.loadEnvFile(".env");
+  } catch {
+    // файла нет — работаем на переменных окружения
+  }
+}
+
 async function main(): Promise<void> {
+  loadDotEnv();
   const [cmd, ...args] = process.argv.slice(2);
   const cfg = loadConfig();
   switch (cmd) {
