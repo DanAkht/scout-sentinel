@@ -1,6 +1,6 @@
 {
   "name": "scout-sentinel",
-  "version": "4.0.0",
+  "version": "4.1.0",
   "description": "Scout Sentinel - Read-Only Quantitative Crypto Intelligence Radar (BingX & Binance)",
   "type": "module",
   "main": "dist/cli.js",

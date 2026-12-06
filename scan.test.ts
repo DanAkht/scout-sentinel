@@ -166,9 +166,11 @@ describe("Интеграция: brief → журнал → Telegram (ТЗ v2.1)"
     assert.equal(j.entries.length, 2);
     assert.ok(j.entries.every((e) => e.sentToTelegram));
 
-    const r2 = await runBriefCommand(cfg, { telegram: false, md, now: NOW + 60_000, log: () => {} });
+    const r1b = await runBriefCommand(cfg, { telegram: false, md, now: NOW + 60_000, log: () => {} });
+    assert.equal(r1b.selection.A[0]!.repeatDay, 1, "повторный прогон в тот же день — всё ещё день 1");
+    const r2 = await runBriefCommand(cfg, { telegram: false, md, now: NOW + 24 * 3_600_000, log: () => {} });
     assert.equal(r2.selection.A[0]!.repeatDay, 2);
-    assert.equal(loadJournal(cfg.journalPath).entries.length, 2, "повтор в пределах TTL не создаёт записей");
+    assert.equal(loadJournal(cfg.journalPath).entries.filter((e) => e.card.symbol === "AAA-USDT").length, 1, "повтор в пределах TTL не создаёт записей");
   });
 });
 

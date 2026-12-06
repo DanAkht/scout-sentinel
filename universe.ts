@@ -2,7 +2,8 @@
  * universe.ts — разбиение рынка BingX на списки A и B (ТЗ 1.2, п. 5–7).
  * Топ-N считается теми же правилами, что и скринер бота (Liquidity Scout Desk,
  * src/lib/screener.ts): XXX-USDT, без BTC/ETH/синтетики/1000x, сортировка по quoteVolume.
- * A — вне топ-N, B — внутри, поэтому списки не пересекаются.
+ * B — топ-N. A — вне топ-N; с v4.1 (A_INCLUDE_TOP=true, по умолчанию) — все пары с оборотом
+ * от минимума A. Пересечение снимается в брифе: монета показывается в одном списке.
  */
 import type { SentinelConfig } from "./config.js";
 
@@ -83,25 +84,33 @@ export function buildUniverse(tickers: readonly MarketTicker[], cfg: SentinelCon
     if (blacklist.has(base)) continue;
 
     const inTop = topSymbols.has(t.symbol);
-    const list: "A" | "B" = inTop ? "B" : "A";
-    const minVol = inTop ? cfg.listB.minVolumeUsd : cfg.listA.minVolumeUsd;
-    const maxSpread = inTop ? cfg.listB.maxSpreadPct : cfg.listA.maxSpreadPct;
-
-    if (t.quoteVolume < minVol) {
-      // Для A это основная масса мелочи — в лог не пишем, чтобы не засорять.
-      if (inTop) rejections.push({ symbol: t.symbol, list, reason: `объём 24ч $${Math.round(t.quoteVolume)} < $${minVol}` });
-      continue;
-    }
     const spread = spreadPct(t);
+
+    // B — только топ-N (ТЗ 1.2).
+    if (inTop) {
+      if (t.quoteVolume < cfg.listB.minVolumeUsd) {
+        rejections.push({ symbol: t.symbol, list: "B", reason: `объём 24ч $${Math.round(t.quoteVolume)} < $${cfg.listB.minVolumeUsd}` });
+      } else if (spread === undefined) {
+        rejections.push({ symbol: t.symbol, list: "B", reason: "нет данных спреда" });
+      } else if (spread > cfg.listB.maxSpreadPct) {
+        rejections.push({ symbol: t.symbol, list: "B", reason: `спред ${spread.toFixed(3)}% > ${cfg.listB.maxSpreadPct}%` });
+      } else {
+        listB.push(t);
+      }
+    }
+
+    // A — вне топ-N, а с v4.1 (A_INCLUDE_TOP=true) — все пары с оборотом от минимума.
+    if (inTop && !cfg.listA.includeTop) continue;
+    if (t.quoteVolume < cfg.listA.minVolumeUsd) continue; // мелочь в лог не пишем
     if (spread === undefined) {
-      rejections.push({ symbol: t.symbol, list, reason: "нет данных спреда" });
+      rejections.push({ symbol: t.symbol, list: "A", reason: "нет данных спреда" });
       continue;
     }
-    if (spread > maxSpread) {
-      rejections.push({ symbol: t.symbol, list, reason: `спред ${spread.toFixed(3)}% > ${maxSpread}%` });
+    if (spread > cfg.listA.maxSpreadPct) {
+      rejections.push({ symbol: t.symbol, list: "A", reason: `спред ${spread.toFixed(3)}% > ${cfg.listA.maxSpreadPct}%` });
       continue;
     }
-    (inTop ? listB : listA).push(t);
+    listA.push(t);
   }
 
   return { topSymbols, listA, listB, rejections };

@@ -89,10 +89,14 @@ describe("Бриф: отбор", () => {
     assert.equal(sel.nearest, undefined);
   });
 
-  it("монета не попадает в оба списка", () => {
-    const sel = selectBrief([assessment("DUP", [])], [assessment("DUP", [], { list: "B" })], cfg);
-    assert.equal(sel.A.length, 1);
-    assert.equal(sel.B.length, 0);
+  it("монета не попадает в оба списка: при равенстве — B, 🟢 важнее 🟡, меньше провалов важнее", () => {
+    const tie = selectBrief([assessment("DUP", [])], [assessment("DUP", [], { list: "B" })], cfg);
+    assert.deepEqual([tie.A.length, tie.B.length], [0, 1]);
+    const readyA = selectBrief([assessment("DUP", [])], [assessment("DUP", ["R:R"], { list: "B" })], cfg);
+    assert.deepEqual([readyA.A.length, readyA.B.length], [1, 0]);
+    const fewer = selectBrief([assessment("DUP", ["Объём", "R:R"])], [assessment("DUP", ["R:R"], { list: "B" })], cfg);
+    assert.deepEqual([fewer.A.length, fewer.B.length], [0, 1]);
+    assert.equal(fewer.watchCount, 1);
   });
 
   it("пустой бриф: шапка, «готовых и близких нет», ближайший кандидат с провалами", () => {

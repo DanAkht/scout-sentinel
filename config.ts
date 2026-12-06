@@ -6,6 +6,7 @@
 
 export interface ListAConfig {
   minVolumeUsd: number;      // объём 24ч, USDT
+  includeTop: boolean;       // v4.1: A смотрит и топ-N (пересечение с B снимается в брифе)
   thinVolumeUsd: number;     // ниже — флаг «тонкий рынок»
   maxSpreadPct: number;      // %
   minAgeDays: number;        // торгуется не меньше N дней (закрытые 1D)
@@ -114,6 +115,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SentinelConfig
 
     listA: {
       minVolumeUsd: num(env, "A_MIN_VOLUME_USD", 2_000_000),
+      includeTop: env.A_INCLUDE_TOP !== "false",
       thinVolumeUsd: num(env, "A_THIN_VOLUME_USD", 5_000_000),
       maxSpreadPct: num(env, "A_MAX_SPREAD_PCT", 0.15),
       minAgeDays: num(env, "A_MIN_AGE_DAYS", 30),

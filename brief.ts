@@ -49,16 +49,29 @@ function byList(items: BriefItem[], list: "A" | "B", cfg: SentinelConfig): { ite
   };
 }
 
-/** Отбор в бриф: все 🟢 (до лимита карточек списка) + до N 🟡 на список. Монета — только в одном списке. */
+/** Лучший из двух вариантов одной монеты: 🟢 важнее 🟡, затем меньше провалов; при равенстве — B (ликвиднее). */
+function better(x: BriefItem, y: BriefItem): BriefItem {
+  if (x.status !== y.status) return x.status === "READY" ? x : y;
+  if (x.failed.length !== y.failed.length) return x.failed.length < y.failed.length ? x : y;
+  return x.card.list === "B" ? x : y;
+}
+
+/**
+ * Отбор в бриф: все 🟢 (до лимита карточек списка) + до N 🟡 на список.
+ * С v4.1 монета из топа может оцениваться и в A, и в B — в бриф идёт только лучший вариант.
+ */
 export function selectBrief(assessmentsA: readonly Assessment[], assessmentsB: readonly Assessment[], cfg: SentinelConfig): BriefSelection {
   const maxF = cfg.brief.maxWatchFailed;
-  const a = byList(assessmentsA.map((x) => toItem(x, maxF)).filter((x): x is BriefItem => !!x), "A", cfg);
-  const inA = new Set(a.items.map((i) => i.card.symbol));
-  const b = byList(
-    assessmentsB.map((x) => toItem(x, maxF)).filter((x): x is BriefItem => !!x && !inA.has(x.card.symbol)),
-    "B",
-    cfg
-  );
+  const itemsA = assessmentsA.map((x) => toItem(x, maxF)).filter((x): x is BriefItem => !!x);
+  const itemsB = assessmentsB.map((x) => toItem(x, maxF)).filter((x): x is BriefItem => !!x);
+  const best = new Map<string, BriefItem>();
+  for (const it of [...itemsA, ...itemsB]) {
+    const prev = best.get(it.card.symbol);
+    best.set(it.card.symbol, prev ? better(prev, it) : it);
+  }
+  const keep = (it: BriefItem) => best.get(it.card.symbol) === it;
+  const a = byList(itemsA.filter(keep), "A", cfg);
+  const b = byList(itemsB.filter(keep), "B", cfg);
   const all = [...a.items, ...b.items];
   const sel: BriefSelection = {
     A: a.items,
@@ -82,6 +95,8 @@ export function selectBrief(assessmentsA: readonly Assessment[], assessmentsB: r
 const sameSetup = (e: JournalEntry, c: SentinelCard) =>
   e.card.symbol === c.symbol && e.card.list === c.list && e.card.direction === c.direction;
 
+const mskDay = (ts: number) => new Date(ts + 3 * H1_MS).toISOString().slice(0, 10);
+
 function lastAppearance(e: JournalEntry): Appearance | undefined {
   const apps = e.appearances ?? [];
   return apps[apps.length - 1];
@@ -103,7 +118,9 @@ export function recordBrief(journal: Journal, sel: BriefSelection, now: number, 
     const prev = prevEntries.sort((x, y) => (lastAppearance(y)?.at ?? 0) - (lastAppearance(x)?.at ?? 0))[0];
     const prevApp = prev ? lastAppearance(prev) : undefined;
     const isRepeat = !!prevApp && now - prevApp.at <= cfg.repeatGapHours * H1_MS && now > prevApp.at;
-    const day = isRepeat ? prevApp!.day + 1 : 1;
+    // День считается по календарю МСК: повторный прогон в тот же день номер не увеличивает.
+    const sameDay = isRepeat && mskDay(prevApp!.at) === mskDay(now);
+    const day = isRepeat ? (sameDay ? prevApp!.day : prevApp!.day + 1) : 1;
     item.repeatDay = day;
     if (isRepeat) {
       const before = new Map(prevApp!.checks.map((x) => [x.name, x.ok]));

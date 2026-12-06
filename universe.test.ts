@@ -30,11 +30,17 @@ describe("Universe: границы списков", () => {
     const a = u.listA.map((t) => t.symbol);
     const b = u.listB.map((t) => t.symbol);
     assert.deepEqual(b, ["SOL-USDT", "HYPE-USDT"]);
-    assert.deepEqual(a, ["EVAA-USDT"]);
-    assert.equal(a.filter((s) => b.includes(s)).length, 0);
+    assert.deepEqual(a, ["SOL-USDT", "HYPE-USDT", "SUI-USDT", "EVAA-USDT"], "v4.1: A смотрит и топ (SUI < $10M для B, но ≥ $2M для A)");
     assert.ok(u.rejections.some((r) => r.symbol === "SUI-USDT" && r.list === "B"));
     assert.ok(u.rejections.some((r) => r.symbol === "WIDE-USDT" && /спред/.test(r.reason)));
     assert.ok(!a.includes("USDC-USDT"), "стейблкоины исключены");
+  });
+
+  it("A_INCLUDE_TOP=false — прежнее поведение: A только вне топа, списки не пересекаются", () => {
+    const u = buildUniverse(tickers, testConfig({ TOP_N: "3", A_INCLUDE_TOP: "false" }));
+    const a = u.listA.map((t) => t.symbol);
+    assert.deepEqual(a, ["EVAA-USDT"]);
+    assert.equal(a.filter((s) => u.listB.some((t) => t.symbol === s)).length, 0);
   });
 
   it("спред считается от середины bid/ask", () => {
